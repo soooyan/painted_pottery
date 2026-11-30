@@ -1,5 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
+const fishParts=['鱼头','鱼身','鱼尾'];
+const isFish=n=>n?.motif ? n.motif==='fish' : /^(?:左侧|右侧)?鱼纹(?:实例)?(?:\s*\d+)?$/u.test(n?.name??'');
+const hasFishParts=children=>children.length===3&&fishParts.every(part=>children.some(child=>child.role===part));
 const svg = $('surface');
 const create = (tag, text) => {
   const element = document.createElement(tag);
@@ -65,12 +68,25 @@ function demo() {
   const copies=Array.from({length:4},(_,i)=>mark('三角纹 '+(i+2),'unit',row.id,triangle.map(([x,y])=>[x+76*(i+1),y]),{instance:i+1,template:first.region}));
   const fish=node('鱼纹','symmetry',band.id,{params:{cx:450,cy:416},adjustments:{1:{dy:5}}});
   const shape=[[218,412],[236,394],[296,386],[350,410],[382,391],[374,416],[382,441],[350,422],[299,444],[238,437]];
-  const original=mark('左侧鱼纹','group',fish.id,shape);
+  const original=mark('左侧鱼纹','group',fish.id,shape,{motif:'fish'});
   const names=['鱼头','鱼身','鱼尾'];
-  const components=parts.map((pts,i)=>mark(names[i],'unit',original.id,pts));
-  const mirrored=mark('右侧鱼纹','group',fish.id,flip(shape),{instance:1,template:original.region});
-  const mirroredParts=parts.map((pts,i)=>mark(names[i],'unit',mirrored.id,flip(pts),{template:components[i].region}));
-  return {version:1,diagram:true,name:root.name,type:'彩陶罐',part:'器腹',source:'内置绘制示意 · 三角纹与鱼纹',image:{src:canvas.toDataURL(),width:900,height:660},nodes:[root,part,band,row,first,...copies,fish,original,...components,mirrored,...mirroredParts],regions};
+  const components=parts.map((pts,i)=>mark(names[i],'unit',original.id,pts,{role:names[i],terminal:true}));
+  const mirrored=mark('右侧鱼纹','group',fish.id,flip(shape),{instance:1,template:original.region,motif:'fish'});
+  const mirroredParts=parts.map((pts,i)=>mark(names[i],'unit',mirrored.id,flip(pts),{template:components[i].region,role:names[i],terminal:true}));
+  const snapshot=(n,points)=>({id:n.id,name:n.name,kind:n.kind,params:n.params,adjustments:n.adjustments,
+    points:points??regions.find(r=>r.id===n.region).points});
+  const triangleBand=snapshot(row,box(244,288,655,355));
+  const fishBand=snapshot(fish,box(202,380,698,455));
+  const step=(type,parent,children=[],note='')=>({type,parent,children,note});
+  const steps=[
+    step('whole',snapshot(band)),
+    step('split',snapshot(band),[triangleBand,fishBand],'纹带分为上部几何三角纹和下部鱼纹。圈选贴合纹样，允许留出背景。'),
+    step('split',triangleBand,[first,...copies].map(n=>snapshot(n)),'识别五个横向排列的三角纹。'),
+    step('split',fishBand,[snapshot(original),snapshot(mirrored)],'识别两处镜像排列的鱼纹，右侧实例向下微调。'),
+    step('split',snapshot(original),components.map(n=>snapshot(n)),'沿轮廓交界区分鱼头、鱼身和鱼尾。'),
+    step('split',snapshot(mirrored),mirroredParts.map(n=>snapshot(n)))
+  ];
+  return {version:1,diagram:true,steps,name:root.name,type:'彩陶罐',part:'器腹',source:'内置绘制示意 · 三角纹与鱼纹',image:{src:canvas.toDataURL(),width:900,height:660},nodes:[root,part,band,row,first,...copies,fish,original,...components,mirrored,...mirroredParts],regions};
 }
 let data;
 try { data=validate(JSON.parse(localStorage.getItem(storage))); } catch { data=demo(); }
@@ -84,7 +100,7 @@ let metadata=false, previewIndex=1, redrawing=null, rectangle=false;
 let image, thumbnails=new Map();
 function refreshImage(){
   image=new Image(); thumbnails=new Map();
-  image.onload=renderTree; image.src=data.image.src;
+  image.onload=()=>{renderTree();if(replay!==null)renderWorkflow();}; image.src=data.image.src;
 }
 function save(){
   try { localStorage.setItem(storage,JSON.stringify(data)); message='已自动保存到当前浏览器。'; }
@@ -166,7 +182,12 @@ function thumbnail(n){
   if(!image?.complete || !image.naturalWidth)return;
   if(thumbnails.has(n.id))return thumbnails.get(n.id);
   const pts=branchRegions(n.id).flatMap(r=>r.points);
-  if(!pts.length)return;
+  const src=crop(pts);
+  if(src)thumbnails.set(n.id,src);
+  return src;
+}
+function crop(pts){
+  if(!image?.complete||!image.naturalWidth||!pts.length)return;
   const x0=Math.max(0,pts.reduce((m,p)=>Math.min(m,p[0]),Infinity));
   const y0=Math.max(0,pts.reduce((m,p)=>Math.min(m,p[1]),Infinity));
   const x1=Math.min(data.image.width,pts.reduce((m,p)=>Math.max(m,p[0]),-Infinity));
@@ -174,8 +195,7 @@ function thumbnail(n){
   if(x1<=x0||y1<=y0)return;
   const canvas=create('canvas');canvas.width=72;canvas.height=54;
   canvas.getContext('2d').drawImage(image,x0,y0,x1-x0,y1-y0,0,0,72,54);
-  const src=canvas.toDataURL();
-  thumbnails.set(n.id,src);return src;
+  return canvas.toDataURL();
 }
 function button(label,action){
   const b=create('button',label);b.onclick=action;return b;
@@ -277,6 +297,10 @@ function renderDetail(){
     redraw.disabled=points!==null;
     panel.append(redraw);
     field(panel,'纹饰类别','text',n.category??'',value=>change(()=>n.category=value));
+    field(panel,'区域含义','select',isFish(n)?'fish':'other',value=>change(()=>{
+      n.motif=value==='fish'?'fish':'other';
+      if(value==='fish')delete n.terminal;
+    }),[['other','一般纹样'],['fish','整鱼']]);
     field(panel,'证据状态','select',n.review??'可见',value=>change(()=>n.review=value),['可见','残缺','遮挡','边界待定']);
   }
   field(panel,'复核备注','textarea',n.note??'',value=>change(()=>n.note=value));
@@ -359,7 +383,8 @@ function outlineContains(boundary, child){
   });
 }
 function evidence(n){
-  return {id:n.id,name:n.name,points:structuredClone(region(n.region).points)};
+  return {id:n.id,name:n.name,kind:n.kind,params:structuredClone(n.params),
+    adjustments:structuredClone(n.adjustments),points:structuredClone(region(n.region).points)};
 }
 function record(type,parent,children=[],note=''){
   data.steps??=[];
@@ -370,40 +395,56 @@ function renderWorkflow(){
   pane.replaceChildren();
   const live=get(selected);
   const busy=points!==null;
+  const fish=isFish(live);
   const disabled=(label,action,off)=>{
     const b=button(label,action);b.disabled=off;pane.append(b);
   };
   if(workflow){
     const parent=get(workflow.parent);
     pane.append(create('strong','当前拆分 · '+parent.name));
-    pane.append(create('p','用左侧矩形或连点工具圈出同一层的子区域。提交后可以选择其中一个继续拆分。'));
+    pane.append(create('p',fish?'请分别圈出并指定鱼头、鱼身、鱼尾，再提交。':'圈出同层子区域。可保留背景，框选可交叠，子区域须在父区域内。'));
     workflow.children.forEach((child,i)=>{
       const row=create('div');row.className='draft-row';
       const name=create('input');name.value=child.name;name.setAttribute('aria-label','子区域 '+(i+1)+' 名称');
       name.oninput=()=>child.name=name.value;name.disabled=busy;
       const remove=button('移除',()=>{workflow.children.splice(i,1);render();});remove.disabled=busy;
+      if(fish){
+        const role=create('select');role.setAttribute('aria-label','子区域 '+(i+1)+' 鱼纹部位');
+        for(const value of ['',...fishParts]){
+          const option=create('option',value||'选择部位');option.value=value;role.append(option);
+        }
+        role.value=child.role??'';role.disabled=busy;
+        role.onchange=()=>{child.role=role.value;if(child.role)child.name=child.role;render();};
+        row.append(role);
+      }else{
+        const mark=create('input');mark.type='checkbox';mark.checked=child.motif==='fish';mark.disabled=busy;
+        mark.onchange=()=>{child.motif=mark.checked?'fish':undefined;};
+        const label=create('label','整鱼');label.prepend(mark);row.append(label);
+      }
       row.append(name,remove);pane.append(row);
     });
     const note=create('textarea');note.placeholder='拆分依据（选填）';note.setAttribute('aria-label','拆分依据');
     note.value=workflow.note;note.oninput=()=>workflow.note=note.value;note.disabled=busy;pane.append(note);
+    const canSubmit=fish?hasFishParts(workflow.children):workflow.children.length>=2;
     disabled('提交本层拆分',()=>{
       const draft=workflow;
-      if(draft.children.length<2)return;
+      if(!canSubmit)return;
       change(()=>{
         const children=draft.children.map((child,i)=>{
           const id=uid();
           data.regions.push({id,points:child.points});
-          return node(child.name.trim()||'子区域 '+(i+1),'unit',parent.id,{region:id});
+          return node(child.role||child.name.trim()||'子区域 '+(i+1),'unit',parent.id,
+            {region:id,motif:child.motif,role:child.role,terminal:fish});
         });
         data.nodes.push(...children);delete parent.terminal;
         record('split',parent,children,draft.note);traceOpen=true;
         folded.delete(parent.id);workflow=null;selected=parent.id;
       });
-    },busy||workflow.children.length<2);
+    },busy||!canSubmit);
     disabled('取消本层拆分',()=>{workflow=null;points=null;render();},false);
   }else{
     pane.append(create('strong','逐层标注'));
-    pane.append(create('p',currentRegion()?'选中一个区域后，可以拆成下一层或确认它是最小单元。':'先框选或连点圈出一个完整纹样区域。'));
+    pane.append(create('p',fish?'整鱼需继续拆成鱼头、鱼身、鱼尾。':currentRegion()?'选中一个区域后，可以拆成下一层或确认它是最小单元。':'先框选或连点圈出一个完整纹样区域。'));
     disabled('标注整体',()=>{
       selected=root().id;metadata=false;replay=null;
       message='请从左侧选择矩形框选或连点描绘。';render();
@@ -414,7 +455,7 @@ function renderWorkflow(){
     disabled(live?.terminal?'撤销最小单元标记':'确认为最小单元',()=>change(()=>{
       replay=null;live.terminal=!live.terminal;
       record(live.terminal?'terminal':'reopen',live);
-    }),busy||!currentRegion()||data.nodes.some(n=>n.parent===live.id));
+    }),busy||fish||!currentRegion()||data.nodes.some(n=>n.parent===live.id));
   }
   const steps=data.steps??[];
   if(!steps.length)return;
@@ -432,6 +473,26 @@ function renderWorkflow(){
   if(replay!==null && steps[replay]){
     const step=steps[replay];
     if(step.note)trace.append(create('p','拆分依据 · '+step.note));
+    const preview=create('div');preview.className='step-tree';
+    const card=n=>{
+      const tile=create('div');tile.className='step-node';
+      const src=crop(n.points);
+      if(src){const img=create('img');img.src=src;img.alt='';tile.append(img);}
+      tile.append(create('span',n.name));
+      if(n.kind==='repeat'||n.kind==='symmetry'){
+        const badge=create('span',n.kind==='repeat'?'横向重复 ×'+(n.params?.count??2):'对称 ×2');badge.className='badge';tile.append(badge);
+      }
+      if(n.adjustments&&Object.keys(n.adjustments).length){
+        const badge=create('span','局部微调');badge.className='badge';tile.append(badge);
+      }
+      return tile;
+    };
+    preview.append(card(step.parent));
+    if(step.children.length){
+      const branch=create('div');branch.className='step-children';
+      step.children.forEach(n=>branch.append(card(n)));preview.append(branch);
+    }
+    trace.append(preview);
     trace.append(button('退出步骤查看',()=>{replay=null;render();}));
   }
   pane.append(trace);
@@ -592,6 +653,8 @@ $('save').onclick=()=>{
 };
 new ResizeObserver(renderSurface).observe($('viewport'));
 refreshImage();render();
+
+
 
 
 
