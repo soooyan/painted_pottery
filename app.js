@@ -70,14 +70,16 @@ function demo() {
   const components=parts.map((pts,i)=>mark(names[i],'unit',original.id,pts));
   const mirrored=mark('右侧鱼纹','group',fish.id,flip(shape),{instance:1,template:original.region});
   const mirroredParts=parts.map((pts,i)=>mark(names[i],'unit',mirrored.id,flip(pts),{template:components[i].region}));
-  return {version:1,name:root.name,type:'彩陶罐',part:'器腹',source:'内置绘制示意 · 三角纹与鱼纹',image:{src:canvas.toDataURL(),width:900,height:660},nodes:[root,part,band,row,first,...copies,fish,original,...components,mirrored,...mirroredParts],regions};
+  return {version:1,diagram:true,name:root.name,type:'彩陶罐',part:'器腹',source:'内置绘制示意 · 三角纹与鱼纹',image:{src:canvas.toDataURL(),width:900,height:660},nodes:[root,part,band,row,first,...copies,fish,original,...components,mirrored,...mirroredParts],regions};
 }
 let data;
 try { data=validate(JSON.parse(localStorage.getItem(storage))); } catch { data=demo(); }
 const root = () => data.nodes.find(n=>n.parent===null);
 const get = id => data.nodes.find(n=>n.id===id);
 const region = id => data.regions.find(r=>r.id===id);
-let selected=root().id, points=null, zoom=1, checked=new Set(), folded=new Set(), history=[], message='';
+const initialSelection=()=>data.diagram ? data.nodes.find(n=>n.kind==='band')?.id??root().id : root().id
+let fullTree=false;
+let selected=initialSelection(), points=null, zoom=1, checked=new Set(), folded=new Set(), history=[], message='';
 let metadata=false, previewIndex=1, redrawing=null, rectangle=false;
 let image, thumbnails=new Map();
 function refreshImage(){
@@ -126,7 +128,7 @@ function renderSurface(){
   const ordered=[...data.regions].sort((a,b)=>Number(highlighted.has(a.id))-Number(highlighted.has(b.id)) || area(b.points)-area(a.points));
   for(const r of ordered){
     const hot=highlighted.has(r.id);
-    const shape=svgElement('polygon',{points:serialize(r.points),fill:hot?'#fcdf7640':'#fff4d012',stroke:hot?'#ffe092':'#fff0c4aa','stroke-width':hot?3:1.3});
+    const shape=svgElement('polygon',{points:serialize(r.points),fill:hot?'#4cd4cd19':'#fff4d000',stroke:hot?'#139d9b':'#f8daa780','stroke-width':hot?2.4:1});
     shape.addEventListener('click',event=>{
       if(points!==null)return;
       const owner=data.nodes.find(n=>n.region===r.id);
@@ -140,7 +142,7 @@ function renderSurface(){
     for(const {i,polygons} of predict(active,templates)){
       polygons.forEach((polygon,index)=>{
         if(i!==previewIndex && actual.some(n=>n.instance===i && n.template===templates[index].id))return;
-        svg.append(svgElement('polygon',{points:serialize(polygon),fill:'none',stroke:i===previewIndex?'#85f6e4':'#abdbd3','stroke-width':2,'stroke-dasharray':'7 5','pointer-events':'none'}));
+        svg.append(svgElement('polygon',{points:serialize(polygon),fill:'none',stroke:i===previewIndex?'#8b3b25':'#aa6952','stroke-width':2,'stroke-dasharray':'7 5','pointer-events':'none'}));
       });
     }
   }
@@ -171,35 +173,72 @@ function button(label,action){
   const b=create('button',label);b.onclick=action;return b;
 }
 function renderTree(){
+  const band=data.diagram ? data.nodes.find(n=>n.kind==='band') : null;
+  const compact=band && !fullTree;
+  const treeRoot=compact?band:root();
+  const childrenOf=n=>{
+    const children=data.nodes.filter(c=>c.parent===n.id);
+    if(!compact)return children;
+    const visible=children.filter(c=>!c.instance);
+    if(n.kind==='repeat' && visible.length===1 && visible[0].region && !data.nodes.some(c=>c.parent===visible[0].id))return [];
+    if(n.kind==='symmetry' && visible.length===1 && visible[0].kind==='group'){
+      const parts=data.nodes.filter(c=>c.parent===visible[0].id);
+      if(parts.length)return parts;
+    }
+    return visible;
+  };
+  const contains=n=>n.id===selected||childrenOf(n).some(contains);
+  if(compact && selected!==root().id && !contains(treeRoot)){
+    fullTree=true;
+    renderTree();
+    return;
+  }
+  $('treeMode').hidden=!band;
+  $('treeMode').textContent=fullTree?'简明结构':'完整层级';
+  $('treeMode').setAttribute('aria-pressed',String(fullTree));
   function item(n){
     const li=create('li'), row=create('div');row.className='row';
-    const children=data.nodes.filter(c=>c.parent===n.id);
+    const controls=create('div');controls.className='controls';
+    const children=childrenOf(n);
     if(children.length){
-      const toggle=button(folded.has(n.id)?'▸':'▾',()=>{folded.has(n.id)?folded.delete(n.id):folded.add(n.id);renderTree();});
+      const toggle=button(folded.has(n.id)?'＋':'－',()=>{
+        folded.has(n.id)?folded.delete(n.id):folded.add(n.id);
+        renderTree();
+      });
       toggle.setAttribute('aria-label','展开或折叠 '+n.name);
       toggle.setAttribute('aria-expanded',String(!folded.has(n.id)));
-      row.append(toggle);
+      controls.append(toggle);
     }
     if(n.parent!==null){
-      const box=create('input');box.type='checkbox';box.checked=checked.has(n.id);box.setAttribute('aria-label','勾选 '+n.name);
-      box.onchange=()=>{box.checked?checked.add(n.id):checked.delete(n.id);$('group').disabled=checked.size<2||points!==null;};
-      row.append(box);
+      const box=create('input');box.type='checkbox';box.checked=checked.has(n.id);
+      box.setAttribute('aria-label','勾选 '+n.name);
+      box.onchange=()=>{
+        box.checked?checked.add(n.id):checked.delete(n.id);
+        $('groupTool').disabled=$('group').disabled=checked.size<2||points!==null;
+      };
+      controls.append(box);
     }
-    const entry=button(n.name,()=>choose(n.id));entry.className='node';entry.setAttribute('aria-pressed',n.id===selected);
+    const entry=button(n.name,()=>choose(n.id));entry.className='node';
+    entry.setAttribute('aria-pressed',n.id===selected);
     const src=thumbnail(n);
     if(src){const img=create('img');img.alt='';img.src=src;entry.prepend(img);}
-    const badge=create('span',n.instance?'第 '+(n.instance+1)+' 组':operators[n.kind][0]+(n.kind==='repeat'?' ×'+(n.params.count??2):''));
-    badge.className='badge';entry.append(badge);
-    if(n.kind==='symmetry')badge.textContent='对称 ×2';
-    if(n.kind==='repeat'&&n.params.mode!=='环向'&&(n.params.dy??0)===0)badge.textContent='横向'+badge.textContent;
-    if(Object.keys(n.adjustments??{}).length){const mark=create('span','局部微调');mark.className='badge';entry.append(mark);}row.append(entry);li.append(row);
+    const label=n.instance?'第 '+(n.instance+1)+' 组':
+      n.kind==='symmetry'?'对称 ×2':
+      n.kind==='repeat'?(n.params.mode==='环向'?'环向':(n.params.dy??0)===0?'横向':'')+'重复 ×'+(n.params.count??2):
+      n.kind==='group'&&n.params.layout==='包含'?'嵌套':
+      n.kind==='group'||n.kind==='gradient'?operators[n.kind][0]:'';
+    for(const text of [label,Object.keys(n.adjustments??{}).length?'局部微调':''].filter(Boolean)){
+      const mark=create('span',text);mark.className='badge';entry.append(mark);
+    }
+    row.append(entry,controls);li.append(row);
     if(children.length&&!folded.has(n.id)){
       const list=create('ul');children.forEach(c=>list.append(item(c)));li.append(list);
     }
     return li;
   }
-  const list=create('ul');list.append(item(root()));$('tree').replaceChildren(list);
+  const list=create('ul');list.append(item(treeRoot));$('tree').replaceChildren(list);
 }
+
 function field(target,label,type,value,onchange,options){
   const wrapper=create('label',label);
   const input=create(type==='select'?'select':type==='textarea'?'textarea':'input');
@@ -265,7 +304,7 @@ function renderDetail(){
     panel.append(select);
   }
   if(n.instance)panel.append(button('解除实例绑定',()=>change(()=>{n.parent=get(n.parent).parent;delete n.instance;delete n.template;})));
-  panel.append(button('删除节点',()=>{
+  const deleteNode=button('删除节点',()=>{
     if(!confirm('删除此节点及其子节点？可撤销。'))return;
     change(()=>{
       const removed=new Set(descendants(data.nodes,n.id));
@@ -273,9 +312,11 @@ function renderDetail(){
       const used=new Set(data.nodes.map(c=>c.region));
       data.regions=data.regions.filter(r=>used.has(r.id));
       data.nodes.forEach(c=>{if(c.template&&!used.has(c.template)){delete c.template;delete c.instance;}});
-      checked.clear();selected=n.parent;
+      checked.clear();selected=n.parent;metadata=false;
     });
-  }));
+  });
+  deleteNode.id='deleteNode';
+  panel.append(deleteNode);
 }
 function render(){
   thumbnails.clear();
@@ -289,6 +330,9 @@ function render(){
   $('add').disabled=points!==null;
   $('meta').disabled=points!==null;
   $('select').disabled=points===null;
+  $('redrawTool').disabled=points!==null||!get(selected)?.region;
+  $('deleteTool').disabled=points!==null||selected===root().id;
+  $('groupTool').disabled=points!==null||checked.size<2;
   $('selection').textContent='当前选择 · '+(get(selected)?.name??'器物');
   $('group').disabled=checked.size<2||points!==null;
   $('undo').disabled=!history.length||points!==null;
@@ -336,7 +380,18 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape')$('cancel').click();
   if(e.key==='Enter'&&!['INPUT','TEXTAREA','BUTTON','SELECT'].includes(e.target.tagName))finish();
 });
-$('meta').onclick=()=>{metadata=true;renderDetail();};
+$('meta').onclick=()=>{metadata=true;$('inspector').open=true;renderDetail();};
+$('treeMode').onclick=()=>{
+  fullTree=!fullTree;
+  checked.clear();
+  if(!fullTree)selected=initialSelection();
+  render();
+};
+$('groupTool').onclick=()=>$('group').click();
+$('redrawTool').onclick=()=>{
+  redrawing=get(selected).region;rectangle=false;points=[];render();
+};
+$('deleteTool').onclick=()=>$('deleteNode')?.click();
 $('plus').onclick=()=>{zoom=Math.min(6,zoom*1.3);renderSurface();};
 $('minus').onclick=()=>{zoom=Math.max(.5,zoom/1.3);renderSurface();};
 $('fit').onclick=()=>{zoom=1;renderSurface();};
@@ -362,7 +417,7 @@ $('undo').onclick=()=>{
 };
 function openProject(project){
   change(()=>{
-    data=project;selected=root().id;metadata=false;points=null;redrawing=null;zoom=1;
+    data=project;fullTree=false;selected=initialSelection();metadata=false;points=null;redrawing=null;zoom=1;
     folded.clear();checked.clear();refreshImage();
   });
 }
@@ -404,6 +459,7 @@ $('save').onclick=()=>{
 };
 new ResizeObserver(renderSurface).observe($('viewport'));
 refreshImage();render();
+
 
 
 
