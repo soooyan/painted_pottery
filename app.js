@@ -118,7 +118,7 @@ function choose(id,scroll=false,keepReplay=false){
   let current=get(id);
   while(current?.parent){ folded.delete(current.parent); current=get(current.parent); }
   render();
-  if(scroll) $('tree').querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+  if(scroll) $(activeView==='regions'?'regionsList':'tree').querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
 }
 function svgElement(tag,attrs){
   const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -144,7 +144,7 @@ function renderSurface(){
   const recorded=replay===null?null:data.steps?.[replay];
   const highlighted=new Set(active && active.kind!=='root' ? branchRegions(selected).map(r=>r.id):[]);
   const ordered=[...data.regions].sort((a,b)=>Number(highlighted.has(a.id))-Number(highlighted.has(b.id)) || area(b.points)-area(a.points));
-  for(const r of ordered){
+  for(const r of $('hideRegions').checked?[]:ordered){
     const hot=!recorded && highlighted.has(r.id);
     const shape=svgElement('polygon',{points:serialize(r.points),fill:hot?'#4cd4cd19':'#fff4d000',stroke:hot?'#139d9b':'#f8daa780','stroke-width':hot?2.4:1});
     shape.addEventListener('click',event=>{
@@ -154,7 +154,7 @@ function renderSurface(){
     });
     svg.append(shape);
   }
-  if(active&&!workflow&&!recorded){
+  if(active&&!workflow&&!recorded&&!$('hideRegions').checked){
     const templates=branchRegions(active.id,true);
     const actual=data.nodes.filter(n=>n.parent===active.id && n.instance);
     for(const {i,polygons} of predict(active,templates)){
@@ -519,7 +519,7 @@ function render(){
   $('selection').textContent='当前选择 · '+(get(selected)?.name??'器物');
   $('group').disabled=checked.size<2||points!==null||!!workflow;
   $('undo').disabled=!history.length||points!==null||!!workflow;
-  renderDetail();renderSurface();renderTree();renderWorkflow();
+  renderDetail();renderSurface();renderTree();renderRegions();renderWorkflow();
 }
 function activeParent(){
   const active=get(selected)??root();
@@ -651,8 +651,56 @@ $('save').onclick=()=>{
   const link=create('a');link.href=url;link.download=(data.name||'彩陶标注')+'.json';link.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
+let activeView='regions';
+function renderRegions(){
+  const list=$('regionsList');
+  list.replaceChildren();
+  const query=$('regionFilter').value.trim().toLocaleLowerCase();
+  const visit=(parent,depth)=>{
+    for(const n of data.nodes.filter(item=>item.parent===parent)){
+      const parentName=get(n.parent)?.name??'';
+      if(n.region && (!query||[n.name,n.category,n.role,parentName].some(value=>value?.toLocaleLowerCase().includes(query)))){
+        const row=create('div');row.className='region-row';
+        const entry=button(n.name,()=>{$('hideRegions').checked=false;choose(n.id);});
+        entry.className='region-entry';entry.style.paddingInlineStart=6+Math.min(depth,5)*9+'px';
+        entry.setAttribute('aria-pressed',String(n.id===selected));
+        entry.append(create('small',[parentName,n.terminal?'最小单元':n.category].filter(Boolean).join(' · ')));
+        const box=create('input');box.type='checkbox';box.checked=checked.has(n.id);
+        box.setAttribute('aria-label','勾选 '+n.name);
+        box.onchange=()=>{
+          box.checked?checked.add(n.id):checked.delete(n.id);
+          renderTree();
+          $('groupTool').disabled=$('group').disabled=checked.size<2||points!==null||!!workflow;
+        };
+        row.append(entry,box);list.append(row);
+      }
+      visit(n.id,depth+1);
+    }
+  };
+  visit(root().id,0);
+  if(!list.children.length)list.append(create('p',query?'没有匹配的区域。':'圈出整体后，区域会列在这里。'));
+}
+function setView(view){
+  activeView=view;
+  $('regionsPanel').hidden=view!=='regions';
+  $('treePanel').hidden=view!=='tree';
+  $('operators').hidden=view!=='tree';
+  $('regionsTab').setAttribute('aria-pressed',String(view==='regions'));
+  $('treeTab').setAttribute('aria-pressed',String(view==='tree'));
+}
+$('regionsTab').onclick=()=>setView('regions');
+$('treeTab').onclick=()=>setView('tree');
+$('regionFilter').oninput=renderRegions;
+$('hideRegions').onchange=renderSurface;
+document.addEventListener('keydown',event=>{
+  if(event.ctrlKey||event.metaKey||event.altKey||['INPUT','TEXTAREA','SELECT'].includes(event.target.tagName))return;
+  const id={v:'select',r:'rectangle',p:'draw'}[event.key.toLowerCase()];
+  if(id&&!$(id).disabled){event.preventDefault();$(id).click();}
+});
 new ResizeObserver(renderSurface).observe($('viewport'));
 refreshImage();render();
+
+
 
 
 
