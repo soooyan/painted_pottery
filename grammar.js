@@ -74,6 +74,18 @@ function validate(d) {
     }
     if (current.kind !== 'root' || (n.kind === 'root' && n.parent !== null)) throw Error('器物层级无效');
   }
+  if (d.steps !== undefined) {
+    const snapshot = n => object(n) && text(n.id) && text(n.name) &&
+      Array.isArray(n.points) && n.points.length >= 3 &&
+      n.points.every(p => Array.isArray(p) && p.length === 2 && p.every(finite));
+    if (!Array.isArray(d.steps) || !d.steps.every(step => object(step) &&
+      ['whole','split','terminal','reopen'].includes(step.type) &&
+      snapshot(step.parent) && text(step.note) && Array.isArray(step.children) &&
+      step.children.every(snapshot) && (step.type === 'split' ? step.children.length >= 2 : step.children.length === 0))) {
+      throw Error('拆分记录格式无效');
+    }
+  }
   return d;
 }
 if (typeof module !== 'undefined') module.exports = {predict,validate,descendants};
+

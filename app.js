@@ -95,8 +95,9 @@ function change(update){
   if(history.length>25) history.shift();
   update(); save(); render();
 }
-function choose(id,scroll=false){
-  if(points!==null)return;
+function choose(id,scroll=false,keepReplay=false){
+  if(points!==null||workflow)return;
+  if(!keepReplay)replay=null;
   selected=id; metadata=false; previewIndex=1;
   let current=get(id);
   while(current?.parent){ folded.delete(current.parent); current=get(current.parent); }
@@ -124,10 +125,11 @@ function renderSurface(){
   svg.classList.toggle('drawing',points!==null);
   svg.replaceChildren(svgElement('image',{href:src,width,height}));
   const active=get(selected);
+  const recorded=replay===null?null:data.steps?.[replay];
   const highlighted=new Set(active && active.kind!=='root' ? branchRegions(selected).map(r=>r.id):[]);
   const ordered=[...data.regions].sort((a,b)=>Number(highlighted.has(a.id))-Number(highlighted.has(b.id)) || area(b.points)-area(a.points));
   for(const r of ordered){
-    const hot=highlighted.has(r.id);
+    const hot=!recorded && highlighted.has(r.id);
     const shape=svgElement('polygon',{points:serialize(r.points),fill:hot?'#4cd4cd19':'#fff4d000',stroke:hot?'#139d9b':'#f8daa780','stroke-width':hot?2.4:1});
     shape.addEventListener('click',event=>{
       if(points!==null)return;
@@ -136,7 +138,7 @@ function renderSurface(){
     });
     svg.append(shape);
   }
-  if(active){
+  if(active&&!workflow&&!recorded){
     const templates=branchRegions(active.id,true);
     const actual=data.nodes.filter(n=>n.parent===active.id && n.instance);
     for(const {i,polygons} of predict(active,templates)){
@@ -146,6 +148,12 @@ function renderSurface(){
       });
     }
   }
+  const overlays=recorded?[recorded.parent,...recorded.children]:
+    workflow?[evidence(get(workflow.parent)),...workflow.children]:[];
+  overlays.forEach((shape,i)=>svg.append(svgElement('polygon',{
+    points:serialize(shape.points),fill:i?'#de9d4c38':'#41aaa512',
+    stroke:i?'#b26025':'#127c7b','stroke-width':2,'pointer-events':'none'
+  })));
   if(points?.length){
     svg.append(svgElement('polyline',{points:serialize(points),fill:'none',stroke:'#ffdc80','stroke-width':2,'vector-effect':'non-scaling-stroke','pointer-events':'none'}));
     points.forEach(([cx,cy])=>svg.append(svgElement('circle',{cx,cy,r:4/Math.max(fit*zoom,.01),fill:'#ffdc80','pointer-events':'none'})));
@@ -214,7 +222,7 @@ function renderTree(){
       box.setAttribute('aria-label','勾选 '+n.name);
       box.onchange=()=>{
         box.checked?checked.add(n.id):checked.delete(n.id);
-        $('groupTool').disabled=$('group').disabled=checked.size<2||points!==null;
+        $('groupTool').disabled=$('group').disabled=checked.size<2||points!==null||!!workflow;
       };
       controls.append(box);
     }
@@ -226,7 +234,7 @@ function renderTree(){
       n.kind==='symmetry'?'对称 ×2':
       n.kind==='repeat'?(n.params.mode==='环向'?'环向':(n.params.dy??0)===0?'横向':'')+'重复 ×'+(n.params.count??2):
       n.kind==='group'&&n.params.layout==='包含'?'嵌套':
-      n.kind==='group'||n.kind==='gradient'?operators[n.kind][0]:'';
+      n.kind==='group'||n.kind==='gradient'?operators[n.kind][0]:n.terminal?'最小单元':'';
     for(const text of [label,Object.keys(n.adjustments??{}).length?'局部微调':''].filter(Boolean)){
       const mark=create('span',text);mark.className='badge';entry.append(mark);
     }
@@ -255,7 +263,7 @@ function field(target,label,type,value,onchange,options){
 function renderDetail(){
   const panel=$('detail');panel.replaceChildren();
   const n=get(selected)??root();
-  if(points!==null){panel.append(create('p','完成或取消当前描绘后可编辑属性。'));return;}
+  if(points!==null||workflow){panel.append(create('p','完成或取消当前描绘后可编辑属性。'));return;}
   if(metadata || n.kind==='root'){
     for(const [key,label] of [['name','器物名称'],['type','器型'],['part','默认部位'],['source','图像来源']]){
       field(panel,label,'text',data[key],value=>change(()=>{data[key]=value;if(key==='name')root().name=value;}));
@@ -318,6 +326,118 @@ function renderDetail(){
   deleteNode.id='deleteNode';
   panel.append(deleteNode);
 }
+let workflow=null, replay=null;
+const currentRegion=()=>get(selected)?.region;
+function outlineContains(boundary, child){
+  const cross=(a,b)=>a[0]*b[1]-a[1]*b[0];
+  const sub=(a,b)=>[a[0]-b[0],a[1]-b[1]];
+  function inside(p){
+    let odd=false;
+    for(let i=0;i<boundary.length;i++){
+      const a=boundary[i], b=boundary[(i+1)%boundary.length];
+      if(Math.abs(cross(sub(b,a),sub(p,a)))<1e-6 &&
+        p[0]>=Math.min(a[0],b[0])-1e-6 && p[0]<=Math.max(a[0],b[0])+1e-6 &&
+        p[1]>=Math.min(a[1],b[1])-1e-6 && p[1]<=Math.max(a[1],b[1])+1e-6)return true;
+      if((a[1]>p[1])!==(b[1]>p[1]) && p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])odd=!odd;
+    }
+    return odd;
+  }
+  return child.every((a,i)=>{
+    if(!inside(a))return false;
+    const direction=sub(child[(i+1)%child.length],a), cuts=[0,1];
+    boundary.forEach((b,j)=>{
+      const edge=sub(boundary[(j+1)%boundary.length],b), det=cross(direction,edge);
+      if(Math.abs(det)<1e-8)return;
+      const t=cross(sub(b,a),edge)/det, u=cross(sub(b,a),direction)/det;
+      if(t>0&&t<1&&u>=0&&u<=1)cuts.push(t);
+    });
+    cuts.sort((a,b)=>a-b);
+    return cuts.slice(1).every((end,j)=>{
+      const t=(end+cuts[j])/2;
+      return inside([a[0]+direction[0]*t,a[1]+direction[1]*t]);
+    });
+  });
+}
+function evidence(n){
+  return {id:n.id,name:n.name,points:structuredClone(region(n.region).points)};
+}
+function record(type,parent,children=[],note=''){
+  data.steps??=[];
+  data.steps.push({type,parent:evidence(parent),children:children.map(evidence),note});
+}
+function renderWorkflow(){
+  const pane=$('workflow');
+  pane.replaceChildren();
+  const live=get(selected);
+  const busy=points!==null;
+  const disabled=(label,action,off)=>{
+    const b=button(label,action);b.disabled=off;pane.append(b);
+  };
+  if(workflow){
+    const parent=get(workflow.parent);
+    pane.append(create('strong','当前拆分 · '+parent.name));
+    pane.append(create('p','用左侧矩形或连点工具圈出同一层的子区域。提交后可以选择其中一个继续拆分。'));
+    workflow.children.forEach((child,i)=>{
+      const row=create('div');row.className='draft-row';
+      const name=create('input');name.value=child.name;name.setAttribute('aria-label','子区域 '+(i+1)+' 名称');
+      name.oninput=()=>child.name=name.value;name.disabled=busy;
+      const remove=button('移除',()=>{workflow.children.splice(i,1);render();});remove.disabled=busy;
+      row.append(name,remove);pane.append(row);
+    });
+    const note=create('textarea');note.placeholder='拆分依据（选填）';note.setAttribute('aria-label','拆分依据');
+    note.value=workflow.note;note.oninput=()=>workflow.note=note.value;note.disabled=busy;pane.append(note);
+    disabled('提交本层拆分',()=>{
+      const draft=workflow;
+      if(draft.children.length<2)return;
+      change(()=>{
+        const children=draft.children.map((child,i)=>{
+          const id=uid();
+          data.regions.push({id,points:child.points});
+          return node(child.name.trim()||'子区域 '+(i+1),'unit',parent.id,{region:id});
+        });
+        data.nodes.push(...children);delete parent.terminal;
+        record('split',parent,children,draft.note);traceOpen=true;
+        folded.delete(parent.id);workflow=null;selected=parent.id;
+      });
+    },busy||workflow.children.length<2);
+    disabled('取消本层拆分',()=>{workflow=null;points=null;render();},false);
+  }else{
+    pane.append(create('strong','逐层标注'));
+    pane.append(create('p',currentRegion()?'选中一个区域后，可以拆成下一层或确认它是最小单元。':'先框选或连点圈出一个完整纹样区域。'));
+    disabled('标注整体',()=>{
+      selected=root().id;metadata=false;replay=null;
+      message='请从左侧选择矩形框选或连点描绘。';render();
+    },busy);
+    disabled('拆分此区域',()=>{
+      workflow={parent:live.id,children:[],note:''};replay=null;metadata=false;render();
+    },busy||!currentRegion()||data.nodes.some(n=>n.parent===live.id));
+    disabled(live?.terminal?'撤销最小单元标记':'确认为最小单元',()=>change(()=>{
+      replay=null;live.terminal=!live.terminal;
+      record(live.terminal?'terminal':'reopen',live);
+    }),busy||!currentRegion()||data.nodes.some(n=>n.parent===live.id));
+  }
+  const steps=data.steps??[];
+  if(!steps.length)return;
+  const trace=create('details');trace.open=traceOpen;trace.ontoggle=()=>traceOpen=trace.open;
+  trace.append(create('summary','拆分记录 · '+steps.length+' 步'));
+  const labels={whole:'选定整体',split:'拆分',terminal:'确认最小单元',reopen:'撤销单元标记'};
+  steps.forEach((step,i)=>{
+    const line=button((i+1)+' · '+labels[step.type]+' · '+step.parent.name+(step.children.length?' → '+step.children.map(n=>n.name).join('、'):''),()=>{
+      replay=i;
+      if(get(step.parent.id))choose(step.parent.id,false,true);
+      else render();
+    });
+    line.disabled=busy||!!workflow;line.setAttribute('aria-pressed',String(i===replay));trace.append(line);
+  });
+  if(replay!==null && steps[replay]){
+    const step=steps[replay];
+    if(step.note)trace.append(create('p','拆分依据 · '+step.note));
+    trace.append(button('退出步骤查看',()=>{replay=null;render();}));
+  }
+  pane.append(trace);
+}
+let traceOpen=false;
+
 function render(){
   thumbnails.clear();
   $('title').textContent=data.name;
@@ -327,16 +447,18 @@ function render(){
   $('finish').disabled=!points||points.length<3;
   $('draw').disabled=points!==null;
   $('rectangle').disabled=points!==null;
-  $('add').disabled=points!==null;
+  $('add').disabled=points!==null||!!workflow;
+  $('treeMode').disabled=points!==null||!!workflow;
+
   $('meta').disabled=points!==null;
   $('select').disabled=points===null;
-  $('redrawTool').disabled=points!==null||!get(selected)?.region;
-  $('deleteTool').disabled=points!==null||selected===root().id;
-  $('groupTool').disabled=points!==null||checked.size<2;
+  $('redrawTool').disabled=points!==null||!!workflow||!get(selected)?.region;
+  $('deleteTool').disabled=points!==null||!!workflow||selected===root().id;
+  $('groupTool').disabled=points!==null||!!workflow||checked.size<2;
   $('selection').textContent='当前选择 · '+(get(selected)?.name??'器物');
-  $('group').disabled=checked.size<2||points!==null;
-  $('undo').disabled=!history.length||points!==null;
-  renderDetail();renderSurface();renderTree();
+  $('group').disabled=checked.size<2||points!==null||!!workflow;
+  $('undo').disabled=!history.length||points!==null||!!workflow;
+  renderDetail();renderSurface();renderTree();renderWorkflow();
 }
 function activeParent(){
   const active=get(selected)??root();
@@ -345,14 +467,25 @@ function activeParent(){
 function finish(){
   if(!points||points.length<3)return;
   if(area(points)<1){$('status').textContent='请圈出有面积的区域。';return;}
+  if(workflow){
+    const boundary=region(get(workflow.parent).region).points;
+    if(!outlineContains(boundary,points)||area(points)>=area(boundary)-1e-6){
+      message='子区域必须位于父区域内且小于父区域，请重新圈选。';points=null;render();return;
+    }
+    workflow.children.push({name:'子区域 '+(workflow.children.length+1),points});
+    points=null;render();return;
+  }
   change(()=>{
     if(redrawing){
       region(redrawing).points=points;redrawing=null;points=null;return;
     }
-    const id=uid(),kind=get(activeParent()).kind==='part'?'band':'unit';
+    const id=uid();
     data.regions.push({id,points});
-    const n=node(kind==='band'?'新纹带':'新纹饰单元',kind,activeParent(),{region:id});
+    const n=node('整体纹样区域','band',root().id,{region:id});
     data.nodes.push(n);folded.delete(n.parent);selected=n.id;points=null;metadata=false;
+    record('whole',n);
+    traceOpen=true;
+    replay=null;
   });
 }
 svg.addEventListener('click',event=>{
@@ -369,8 +502,8 @@ svg.addEventListener('click',event=>{
   points.push(corner);renderSurface();
   $('finish').disabled=points.length<3;
 });
-$('draw').onclick=()=>{rectangle=false;points=[];render();};
-$('rectangle').onclick=()=>{rectangle=true;points=[];render();};
+$('draw').onclick=()=>{replay=null;rectangle=false;points=[];render();};
+$('rectangle').onclick=()=>{replay=null;rectangle=true;points=[];render();};
 $('select').onclick=()=>$('cancel').click();
 $('demo').onclick=()=>openProject(demo());
 $('finish').onclick=finish;
@@ -413,11 +546,11 @@ $('group').onclick=()=>{
 };
 $('undo').onclick=()=>{
   const previous=history.pop();if(!previous)return;
-  data=previous.data;selected=previous.selected;checked.clear();refreshImage();save();render();
+  data=previous.data;workflow=null;replay=null;selected=previous.selected;checked.clear();refreshImage();save();render();
 };
 function openProject(project){
   change(()=>{
-    data=project;fullTree=false;selected=initialSelection();metadata=false;points=null;redrawing=null;zoom=1;
+    data=project;workflow=null;replay=null;fullTree=false;selected=initialSelection();metadata=false;points=null;redrawing=null;zoom=1;
     folded.clear();checked.clear();refreshImage();
   });
 }
@@ -459,6 +592,9 @@ $('save').onclick=()=>{
 };
 new ResizeObserver(renderSurface).observe($('viewport'));
 refreshImage();render();
+
+
+
 
 
 
